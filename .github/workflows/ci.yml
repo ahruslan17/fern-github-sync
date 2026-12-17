@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run tests
+        run: npm test
+      - name: Pack plugin archive
+        run: npm run pack
+      - name: Verify archive structure and limits
+        run: |
+          python3 - <<'PY'
+          import json, zipfile
+          with zipfile.ZipFile("dist/plugin.zip") as z:
+              names = z.namelist()
+              assert "manifest.json" in names
+              assert "index.js" in names
+              assert all("\\" not in n for n in names), names
+              manifest = json.loads(z.read("manifest.json").decode("utf-8"))
+              assert manifest["id"] == "com.ahruslan.fern-github-sync"
+              assert manifest["api_version"] == 1
+              assert manifest["entry"] in names
+              total = 0
+              for info in z.infolist():
+                  total += info.file_size
+                  if info.filename.endswith((".js", ".mjs")):
+                      assert info.file_size <= 2 * 1024 * 1024, info.filename
+              assert total <= 32 * 1024 * 1024
+              print("Verified archive entries:", names)
+          PY

@@ -1,0 +1,13 @@
+{
+  "name": "fern-github-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Two-way sync of Fern tasks and lists through a private GitHub repository",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --check index.js && node --check sync_core.js && node --check sync_engine.js && node --check github_api.js && node --test tests/*.test.mjs",
+    "pack": "node scripts/pack.mjs",
+    "install:fern": "node scripts/install.mjs"
+  }
+}

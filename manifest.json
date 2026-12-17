@@ -1,0 +1,95 @@
+{
+  "id": "com.ahruslan.fern-github-sync",
+  "name": "GitHub Sync",
+  "version": "0.1.0",
+  "api_version": 1,
+  "min_fern_version": "0.4.0",
+  "description": "Two-way sync of Fern tasks and lists through a private GitHub repository. No extra server required.",
+  "author": "ahruslan17",
+  "homepage": "https://github.com/ahruslan17/fern-github-sync",
+  "entry": "index.js",
+  "permissions": [
+    "tasks:read",
+    "tasks:write",
+    "lists:read",
+    "lists:write",
+    "storage",
+    {
+      "network": ["api.github.com"]
+    }
+  ],
+  "activation_events": [
+    "onStartup",
+    "onView:sync",
+    "onCommand:sync_now",
+    "onEvent:task.created",
+    "onEvent:task.updated",
+    "onEvent:task.completed",
+    "onEvent:task.reopened",
+    "onEvent:task.deleted"
+  ],
+  "contributions": {
+    "pages": [
+      {
+        "id": "sync",
+        "title": "GitHub Sync",
+        "icon": "icons/github-sync.svg"
+      }
+    ],
+    "commands": [
+      {
+        "id": "sync_now",
+        "title": "GitHub Sync: Sync Now"
+      }
+    ]
+  },
+  "settings": [
+    {
+      "key": "repo",
+      "type": "text",
+      "label": "GitHub Repository",
+      "description": "Private repository in owner/repo format. Create it with an initial commit (for example a README).",
+      "placeholder": "owner/repo",
+      "default": ""
+    },
+    {
+      "key": "branch",
+      "type": "text",
+      "label": "Sync Branch",
+      "description": "Dedicated branch for sync data. The plugin creates it from the default branch if missing. Leave empty to use the repository's default branch.",
+      "placeholder": "fern-sync",
+      "default": "fern-sync"
+    },
+    {
+      "key": "path",
+      "type": "text",
+      "label": "Sync File Path",
+      "description": "JSON file stored in the repository.",
+      "placeholder": ".fern/sync.json",
+      "default": ".fern/sync.json"
+    },
+    {
+      "key": "token",
+      "type": "secret",
+      "label": "Personal Access Token (fine-grained)",
+      "description": "Fine-grained PAT for the repository with Contents: Read and write. Stored in Fern's encrypted SecretsVault and never exposed to plugin JavaScript."
+    },
+    {
+      "key": "auto_sync",
+      "type": "boolean",
+      "label": "Automatic Sync",
+      "description": "Sync on a timer and send local edits after a short debounce while Fern is open.",
+      "default": true
+    },
+    {
+      "key": "interval_min",
+      "type": "number",
+      "label": "Background Sync Interval (minutes)",
+      "description": "How often to check GitHub when automatic sync is enabled.",
+      "default": 5,
+      "min": 1,
+      "max": 1440,
+      "step": 1
+    }
+  ]
+}
