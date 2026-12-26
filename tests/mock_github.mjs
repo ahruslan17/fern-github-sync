@@ -73,6 +73,7 @@ export function createFakeGitHub(options = {}) {
     beforePut: null,
     rejectAuth: false,
     fetchCount: 0,
+    isPrivate: options.isPrivate !== false,
 
     _file(branch, path) {
       const b = branches.get(branch);
@@ -125,7 +126,7 @@ export function createFakeGitHub(options = {}) {
       if (rest.length === 0 && method === "GET") {
         return makeResponse(200, {
           default_branch: defaultBranch,
-          private: true,
+          private: server.isPrivate,
           permissions: { admin: true, push: true, pull: true },
         });
       }

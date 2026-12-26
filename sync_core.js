@@ -1133,6 +1133,39 @@ export function planSync({
     }
   }
 
+  // Detach active tasks whose parent is deleted or missing instead of letting a
+  // parent tombstone cascade into still-active subtasks. The detached child is
+  // pushed back to the remote file and updated locally in the same sync.
+  for (const remoteId of sortedKeys(targetTasks)) {
+    const target = targetTasks[remoteId];
+    if (!target || target.deleted || !target.parentId) continue;
+    const parentId = target.parentId;
+    const parent = parentId === remoteId ? null : targetTasks[parentId];
+    if (parent && !parent.deleted) continue;
+
+    target.parentId = null;
+    nextBaseTasks[remoteId] = target;
+    const incoming = remoteTasks[remoteId];
+    if (!incoming || incoming.deleted || !taskRemoteEqual(target, incoming)) {
+      stats.tasksPushed += 1;
+    }
+
+    const localId = localExistingTaskIds.get(remoteId);
+    const localRec = localTaskRecords.get(remoteId);
+    if (localId && localRec && !localRec.deleted && localRec.parentId !== null) {
+      let op = localPlan.updateTasks.find(
+        (candidate) => candidate.remoteId === remoteId || candidate.localId === localId,
+      );
+      if (op) {
+        if (!op.fields.includes("parentId")) op.fields.push("parentId");
+        op.target = target;
+      } else {
+        localPlan.updateTasks.push({ localId, remoteId, target, fields: ["parentId"] });
+        stats.tasksPulled += 1;
+      }
+    }
+  }
+
   const nextState = {
     version: 1,
     deviceId: ctx.deviceId || state?.deviceId || "",

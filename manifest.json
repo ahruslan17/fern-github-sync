@@ -1,7 +1,7 @@
 {
   "id": "com.ahruslan.fern-github-sync",
   "name": "GitHub Sync",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "api_version": 1,
   "min_fern_version": "0.4.0",
   "description": "Two-way sync of Fern tasks and lists through a private GitHub repository. No extra server required.",

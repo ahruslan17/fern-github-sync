@@ -322,24 +322,46 @@ export function createSyncEngine(deps) {
         ? host.tasks.list({ includeDeleted: true }) || []
         : [];
     let checklists = {};
-    if (rawTasks.length > 0 && typeof host.tasks.checklists === "function") {
-      try {
-        checklists = host.tasks.checklists(rawTasks.map((task) => task.id)) || {};
-      } catch {
+    if (rawTasks.length > 0) {
+      const canReadBatch = typeof host.tasks.checklists === "function";
+      const canReadSingle = typeof host.tasks.checklist === "function";
+      if (canReadBatch) {
+        try {
+          checklists = host.tasks.checklists(rawTasks.map((task) => task.id)) || {};
+        } catch {
+          checklists = null;
+        }
+      }
+      if (checklists === null || (!canReadBatch && canReadSingle)) {
+        checklists = {};
         for (const task of rawTasks) {
+          if (!canReadSingle) {
+            throw new SyncEngineError(
+              "checklist_read_failed",
+              "Fern did not provide checklist data; aborting sync to avoid wiping checklist items",
+            );
+          }
           try {
-            checklists[task.id] =
-              typeof host.tasks.checklist === "function" ? host.tasks.checklist(task.id) || [] : [];
-          } catch {
-            checklists[task.id] = [];
+            checklists[task.id] = host.tasks.checklist(task.id) || [];
+          } catch (error) {
+            throw new SyncEngineError(
+              "checklist_read_failed",
+              `Failed to read checklist for task ${task.id}; aborting sync to avoid wiping checklist items`,
+              { cause: error?.message || String(error) },
+            );
           }
         }
+      } else if (!canReadBatch && !canReadSingle) {
+        throw new SyncEngineError(
+          "checklist_read_failed",
+          "Fern did not provide checklist data; aborting sync to avoid wiping checklist items",
+        );
       }
     }
     return { lists: rawLists, tasks: rawTasks, checklists };
   }
 
-  function applyLocalPlan(plan, config) {
+  function applyLocalPlan(plan, config, afterApply) {
     const nextState = cloneJson(plan.nextState);
     const reverse = nextState.reverse;
     const targetTasks = plan.targetRemote?.tasks || {};
@@ -411,6 +433,25 @@ export function createSyncEngine(deps) {
           if (ok === false) throw new Error("Fern refused to rename a list");
         }
       }
+      // Fern trashes a task's subtasks together with it. Detach active subtasks
+      // that are still alive remotely before deleting their parent, otherwise the
+      // cascade would trash them locally and propagate that deletion on the next sync.
+      const deletingLocalIds = new Set(
+        (plan.localPlan.deleteTasks || []).map((op) => op.localId),
+      );
+      if (deletingLocalIds.size > 0 && host.tasks && typeof host.tasks.get === "function") {
+        for (const [localId, remoteId] of Object.entries(reverse.tasks || {})) {
+          if (deletingLocalIds.has(localId)) continue;
+          const target = plan.targetRemote?.tasks?.[remoteId];
+          if (!target || target.deleted) continue;
+          const localTask = host.tasks.get(localId);
+          if (!localTask || !localTask.parentId || !deletingLocalIds.has(localTask.parentId)) {
+            continue;
+          }
+          host.tasks.update(localId, { parentId: null });
+        }
+      }
+
       for (const op of plan.localPlan.deleteTasks || []) {
         const result = host.tasks.delete(op.localId);
         if (result === false) {
@@ -477,10 +518,16 @@ export function createSyncEngine(deps) {
       }
     };
 
-    if (typeof host.batch === "function") {
-      host.batch(batchFn);
-    } else {
+    const runApply = () => {
       batchFn();
+      if (typeof afterApply === "function") {
+        afterApply(nextState);
+      }
+    };
+    if (typeof host.batch === "function") {
+      host.batch(runApply);
+    } else {
+      runApply();
     }
     return nextState;
   }
@@ -508,7 +555,26 @@ export function createSyncEngine(deps) {
     const reset = prepareLocation(state, config);
     const deviceId = state.deviceId;
     const conflictPolicy = host.settings.get("conflict_policy") || "lww";
+
+    phase = "reading";
+    notify();
+    const repoInfo = await client.getRepoInfo({ repo: config.repoSlug.slug });
+    if (!repoInfo.isPrivate) {
+      throw new SyncEngineError(
+        "public_repo",
+        `Repository ${config.repoSlug.slug} is public. GitHub Sync stores tasks and notes as plain JSON, so use a private repository.`,
+      );
+    }
+
     const localSnapshot = collectLocal();
+    const trackedLocalTasks =
+      Object.keys(state.reverse?.tasks || {}).length + Object.keys(state.base?.tasks || {}).length;
+    if (trackedLocalTasks > 0 && localSnapshot.tasks.length === 0) {
+      throw new SyncEngineError(
+        "local_snapshot_empty",
+        "Fern returned no local tasks while sync state still tracks tasks; aborting sync to protect data.",
+      );
+    }
 
     let lastConflictError = null;
     for (let attempt = 0; attempt < MAX_CONFLICT_RETRIES; attempt += 1) {
@@ -584,28 +650,29 @@ export function createSyncEngine(deps) {
 
       phase = "applying";
       notify();
-      const nextState = applyLocalPlan(plan, config);
-      nextState.deviceId = deviceId;
-      nextState.target = {
-        repo: config.repoSlug.slug,
-        branch: config.resolvedBranchSetting,
-        path: config.path,
-      };
-      nextState.lastSync = {
-        at: now(),
-        reason: reason || "",
-        tasksPushed: plan.stats.tasksPushed,
-        tasksPulled: plan.stats.tasksPulled,
-        listsPushed: plan.stats.listsPushed,
-        listsPulled: plan.stats.listsPulled,
-        conflicts: plan.stats.conflicts,
-        remoteChanged: needWrite,
-        branch,
-        resetState: reset || undefined,
-      };
-      nextState.lastError = null;
-      stateCache = nextState;
-      saveState(nextState);
+      const nextState = applyLocalPlan(plan, config, (appliedState) => {
+        appliedState.deviceId = deviceId;
+        appliedState.target = {
+          repo: config.repoSlug.slug,
+          branch: config.resolvedBranchSetting,
+          path: config.path,
+        };
+        appliedState.lastSync = {
+          at: now(),
+          reason: reason || "",
+          tasksPushed: plan.stats.tasksPushed,
+          tasksPulled: plan.stats.tasksPulled,
+          listsPushed: plan.stats.listsPushed,
+          listsPulled: plan.stats.listsPulled,
+          conflicts: plan.stats.conflicts,
+          remoteChanged: needWrite,
+          branch,
+          resetState: reset || undefined,
+        };
+        appliedState.lastError = null;
+        saveState(appliedState);
+        stateCache = appliedState;
+      });
       return {
         ok: true,
         stats: plan.stats,

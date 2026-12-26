@@ -32,7 +32,7 @@ The plugin stores your synced data in a single JSON file in your own repository,
 ## Requirements and limits
 
 - Fern desktop `>= 0.4.0`, plugin API `1`.
-- A **private** GitHub repository with at least one commit (for example an initialized README).
+- A **private** GitHub repository with at least one commit (for example an initialized README). The plugin checks visibility and refuses to sync to a public repository, because the sync file is plain JSON.
 - A fine-grained GitHub Personal Access Token scoped to that repository with **Contents: Read and write** (Metadata: Read is included automatically). A classic PAT with `repo` scope also works.
 - Sync file limit: up to **3 MiB** of JSON. A single sync file is intentionally used so merges stay atomic; this is enough for thousands of tasks, but not for huge archives.
 - Lists are never deleted remotely (Fern's plugin API has no delete-list call); deleting a project locally does not delete it for other devices.

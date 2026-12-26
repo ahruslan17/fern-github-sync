@@ -442,3 +442,184 @@ test("state location change resets mappings instead of mixing repositories", asy
   assert.equal(Object.values(otherFile.tasks).length, 1);
   assert.equal(Object.values(otherFile.tasks)[0].title, "First repo task");
 });
+
+test("checklist read failure aborts sync before overwriting the remote file", async () => {
+  const clock = createClock();
+  const server = createFakeGitHub();
+  const A = createDevice(server, { clock, name: "a" });
+
+  const task = A.host.seedTask({
+    title: "Checklist task",
+    checklist: [
+      { title: "First", completed: false },
+      { title: "Second", completed: true },
+    ],
+  });
+  await syncOk(A);
+  const commitsBefore = server.commits.size;
+  const remoteBefore = server._content("fern-sync", ".fern/sync.json");
+
+  const originalBatch = A.host.tasks.checklists;
+  const originalSingle = A.host.tasks.checklist;
+  A.host.tasks.checklists = () => {
+    throw new Error("batch checklist read failed");
+  };
+  A.host.tasks.checklist = () => {
+    throw new Error("single checklist read failed");
+  };
+
+  const res = await A.engine.syncNow({ reason: "test" });
+  assert.equal(res.ok, false);
+  assert.equal(res.code, "checklist_read_failed");
+  assert.equal(server.commits.size, commitsBefore);
+  assert.equal(server._content("fern-sync", ".fern/sync.json"), remoteBefore);
+  assert.equal(A.host._checklists(task.id).length, 2);
+  assert.equal(A.engine.getStatus().lastError.code, "checklist_read_failed");
+
+  // The single-item fallback still works when only the batch call fails.
+  A.host.tasks.checklists = () => {
+    throw new Error("batch checklist read failed");
+  };
+  A.host.tasks.checklist = originalSingle;
+  const fallback = await syncOk(A);
+  assert.equal(fallback.ok, true);
+  assert.equal(A.host._checklists(task.id).length, 2);
+});
+
+test("remote parent deletion detaches active subtasks instead of cascading the trash", async () => {
+  const clock = createClock();
+  const server = createFakeGitHub();
+  const A = createDevice(server, { clock, name: "a" });
+  const B = createDevice(server, { clock, name: "b" });
+
+  const parentA = A.host.seedTask({ title: "Parent", notes: "keep parent memo" });
+  A.host.seedTask({ title: "Child", parentId: parentA.id });
+  await syncOk(A);
+  await syncOk(B);
+
+  const remote = JSON.parse(server._content("fern-sync", ".fern/sync.json"));
+  const parentRemote = Object.values(remote.tasks).find((t) => t.title === "Parent");
+  const childRemote = Object.values(remote.tasks).find((t) => t.title === "Child");
+  assert.ok(parentRemote && childRemote);
+  parentRemote.deleted = true;
+  parentRemote.updatedAt = clock.tick(5000);
+  parentRemote.updatedBy = "external-edit";
+  server.writeFileDirect(
+    "fern-sync",
+    ".fern/sync.json",
+    JSON.stringify({ ...remote, updatedAt: clock.tick(1000), updatedBy: "external-edit" }),
+    "delete parent only",
+  );
+
+  const resB = await syncOk(B);
+  assert.equal(resB.ok, true);
+  const tasksB = B.host._tasks();
+  const parentB = tasksB.find((t) => t.title === "Parent");
+  const childB = tasksB.find((t) => t.title === "Child");
+  assert.ok(parentB && childB);
+  assert.ok(parentB.deletedAt !== null, "parent must be trashed on B");
+  assert.equal(childB.deletedAt, null, "active subtask must stay out of the trash on B");
+  assert.equal(childB.parentId, null, "active subtask must be detached on B");
+
+  const remoteAfterB = JSON.parse(server._content("fern-sync", ".fern/sync.json"));
+  const childRemoteAfterB = Object.values(remoteAfterB.tasks).find((t) => t.title === "Child");
+  assert.equal(childRemoteAfterB.deleted, false);
+  assert.equal(childRemoteAfterB.parentId, null);
+
+  await syncOk(A);
+  const tasksA = A.host._tasks();
+  const parentA2 = tasksA.find((t) => t.title === "Parent");
+  const childA2 = tasksA.find((t) => t.title === "Child");
+  assert.ok(parentA2.deletedAt !== null, "parent must be trashed on A");
+  assert.equal(childA2.deletedAt, null, "active subtask must stay out of the trash on A");
+  assert.equal(childA2.parentId, null);
+
+  await syncOk(B);
+  const childBAfter = B.host._tasks().find((t) => t.title === "Child");
+  assert.equal(childBAfter.deletedAt, null);
+  assert.deepEqual(
+    B.host._tasks().filter((t) => t.deletedAt === null).map((t) => t.title),
+    ["Child"],
+  );
+
+  // The mock host now cascades deletions the same way Fern does.
+  const cascadeParent = A.host.seedTask({ title: "Cascade parent" });
+  const cascadeChild = A.host.seedTask({ title: "Cascade child", parentId: cascadeParent.id });
+  assert.equal(A.host.tasks.delete(cascadeParent.id), true);
+  assert.ok(A.host._task(cascadeParent.id).deletedAt !== null);
+  assert.ok(A.host._task(cascadeChild.id).deletedAt !== null);
+});
+
+test("public repository is refused before reading or writing sync data", async () => {
+  const clock = createClock();
+  const server = createFakeGitHub({ isPrivate: false });
+  const A = createDevice(server, { clock, name: "a" });
+  A.host.seedTask({ title: "Secret task", notes: "private notes" });
+
+  const commitsBefore = server.commits.size;
+  const res = await A.engine.syncNow({ reason: "test" });
+  assert.equal(res.ok, false);
+  assert.equal(res.code, "public_repo");
+  assert.equal(server.commits.size, commitsBefore);
+  assert.equal(server._file("fern-sync", ".fern/sync.json"), null);
+  assert.equal(server.fetchCount, 1, "only GET /repos is allowed before refusing");
+  assert.equal(A.engine.getStatus().lastError.code, "public_repo");
+});
+
+test("unexpectedly empty local task snapshot aborts sync", async () => {
+  const clock = createClock();
+  const server = createFakeGitHub();
+  const A = createDevice(server, { clock, name: "a" });
+  A.host.seedTask({ title: "Important task" });
+  await syncOk(A);
+  const commitsBefore = server.commits.size;
+  const remoteBefore = server._content("fern-sync", ".fern/sync.json");
+
+  const originalList = A.host.tasks.list;
+  A.host.tasks.list = () => [];
+  const res = await A.engine.syncNow({ reason: "test" });
+  A.host.tasks.list = originalList;
+
+  assert.equal(res.ok, false);
+  assert.equal(res.code, "local_snapshot_empty");
+  assert.equal(server.commits.size, commitsBefore);
+  assert.equal(server._content("fern-sync", ".fern/sync.json"), remoteBefore);
+  assert.equal(A.host._tasks().filter((t) => t.deletedAt === null).length, 1);
+});
+
+test("failed state save rolls back applied remote changes so retrying creates no duplicates", async () => {
+  const clock = createClock();
+  const server = createFakeGitHub();
+  const A = createDevice(server, { clock, name: "a" });
+  const B = createDevice(server, { clock, name: "b" });
+
+  A.host.seedTask({ title: "Shared once" });
+  await syncOk(A);
+
+  const storage = B.host.storage;
+  const originalSet = storage.set;
+  let failStateSave = true;
+  storage.set = (key, value) => {
+    if (failStateSave && key === "gh_repo_sync_state_v1") {
+      failStateSave = false;
+      return false;
+    }
+    return originalSet(key, value);
+  };
+
+  const failed = await B.engine.syncNow({ reason: "test" });
+  storage.set = originalSet;
+  assert.equal(failed.ok, false);
+  assert.equal(failed.code, "state_save_failed");
+  assert.equal(B.host._tasks().length, 0, "created task must be rolled back when state cannot be saved");
+
+  const retried = await syncOk(B);
+  assert.equal(retried.stats.tasksPulled, 1);
+  assert.equal(B.host._tasks().filter((t) => t.deletedAt === null).length, 1);
+
+  const commitsAfter = server.commits.size;
+  await syncOk(B);
+  assert.equal(server.commits.size, commitsAfter);
+  assert.equal(B.host._tasks().filter((t) => t.deletedAt === null).length, 1);
+  assert.equal(B.host._tasks()[0].title, "Shared once");
+});

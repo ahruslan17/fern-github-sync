@@ -270,20 +270,43 @@ export function createMockHost(options = {}) {
     return clone(task);
   };
 
+  const subtree = (id) => {
+    const out = [];
+    const seen = new Set();
+    const queue = [id];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (seen.has(current)) continue;
+      seen.add(current);
+      const task = tasks.get(current);
+      if (!task) continue;
+      out.push(task);
+      for (const candidate of tasks.values()) {
+        if (candidate.parentId === current) queue.push(candidate.id);
+      }
+    }
+    return out;
+  };
+
   const deleteTask = (id) => {
-    const task = tasks.get(id);
-    if (!task) return false;
+    if (!tasks.has(id)) return false;
+    // Fern moves a task and all of its subtasks to the trash together.
     const stamp = clock.tick(10);
-    task.deletedAt = stamp;
-    task.modifiedAt = stamp;
+    for (const task of subtree(id)) {
+      task.deletedAt = stamp;
+      task.modifiedAt = stamp;
+    }
     return true;
   };
 
   const restoreTask = (id) => {
     const task = tasks.get(id);
     if (!task) throw new Error("task not found");
-    task.deletedAt = null;
-    task.modifiedAt = clock.tick(10);
+    const stamp = clock.tick(10);
+    for (const member of subtree(id)) {
+      member.deletedAt = null;
+      member.modifiedAt = stamp;
+    }
     return clone(task);
   };
 
